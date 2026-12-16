@@ -165,6 +165,7 @@ typedef struct {
     bool won;
 
     uint8_t dying_frame;
+    uint8_t over_keys; /* tasti premuti da quando e' apparso il GAME OVER */
     uint32_t last_step;
     uint32_t splash_start;
 } Game;
@@ -708,6 +709,7 @@ static void start_dying(Game* g) {
     notification_message(g->notif, &sequence_blink_red_100);
     g->screen = ScreenDying;
     g->dying_frame = 0;
+    g->over_keys = 0;
     g->last_step = furi_get_tick();
 }
 
@@ -781,6 +783,7 @@ static void game_step(Game* g) {
         if(!g->has_food) {
             /* campo pieno: vittoria */
             g->won = true;
+            g->over_keys = 0;
             game_end(g);
             g->screen = ScreenOver;
             return;
@@ -1142,7 +1145,11 @@ static void draw_callback(Canvas* c, void* ctx) {
 
 static void input_callback(InputEvent* event, void* ctx) {
     FuriMessageQueue* queue = ctx;
-    furi_message_queue_put(queue, event, FuriWaitForever);
+    /* mai bloccare: questa callback gira nel thread della GUI con il mutex della
+     * ViewPort preso, e view_port_update() nel loop principale aspetta quello
+     * stesso mutex. Con la coda piena si avrebbe un deadlock (schermo congelato).
+     * Se la coda e' piena l'evento viene semplicemente scartato. */
+    furi_message_queue_put(queue, event, 0);
 }
 
 /* ritorna false per uscire dall'app */
@@ -1241,13 +1248,21 @@ static bool handle_input(Game* g, const InputEvent* ev) {
     case ScreenDying:
         break;
 
-    case ScreenOver:
+    case ScreenOver: {
+        /* ignora i rilasci di tasti premuti durante l'animazione di morte */
+        uint8_t bit = (uint8_t)(1u << ev->key);
+        if(press) {
+            g->over_keys |= bit;
+            break;
+        }
+        if(!(g->over_keys & bit)) break;
         if(short_press && ev->key == InputKeyOk) {
             game_reset(g);
         } else if(short_press && ev->key == InputKeyBack) {
             g->screen = ScreenMenu;
         }
         break;
+    }
     }
     return true;
 }
@@ -1275,7 +1290,7 @@ int32_t snake_3310_app(void* p) {
         UNUSED(saved_mode);
     }
 
-    FuriMessageQueue* queue = furi_message_queue_alloc(16, sizeof(InputEvent));
+    FuriMessageQueue* queue = furi_message_queue_alloc(32, sizeof(InputEvent));
 
     ViewPort* view_port = view_port_alloc();
     view_port_draw_callback_set(view_port, draw_callback, g);
@@ -1288,12 +1303,16 @@ int32_t snake_3310_app(void* p) {
 
     bool running = true;
     while(running) {
+        /* consuma tutti gli eventi in attesa (il primo aspetta fino a 10 ms) */
         InputEvent ev;
-        if(furi_message_queue_get(queue, &ev, 10) == FuriStatusOk) {
+        uint32_t wait = 10;
+        while(running && furi_message_queue_get(queue, &ev, wait) == FuriStatusOk) {
+            wait = 0;
             furi_mutex_acquire(g->mutex, FuriWaitForever);
             running = handle_input(g, &ev);
             furi_mutex_release(g->mutex);
         }
+        if(!running) break;
 
         furi_mutex_acquire(g->mutex, FuriWaitForever);
         uint32_t now = furi_get_tick();
