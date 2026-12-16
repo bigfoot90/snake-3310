@@ -19,7 +19,8 @@
  * Snake in stile "cellulare monocromatico anni 2000".
  *  - Corpo del serpente con texture a linee diagonali
  *  - 3 campi: senza bordi, bordi esterni, 4 quadranti
- *  - Bonus animali (ragno / topo / ranocchia) che si muovono lentamente: +50 punti, nessuna crescita
+ *  - Bonus animali (ragno / topo / ranocchia) che si muovono lentamente: 10x la velocita', nessuna crescita
+ *  - Ogni pallino vale quanto la velocita' (1..10)
  *  - Record per ogni campo salvati su SD
  */
 
@@ -66,10 +67,11 @@
 
 #define FOOD_PER_BONUS_MIN 4
 #define FOOD_PER_BONUS_MAX 7
-#define BONUS_LIFE 20 /* unita' del countdown mostrato in alto */
-#define BONUS_STEPS_PER_UNIT 4 /* passi del serpente per unita' */
+#define BONUS_LIFE 20 /* secondi del countdown mostrato in alto */
+#define BONUS_MS_PER_UNIT 1000 /* durata reale di un'unita' del countdown */
 #define BONUS_MOVE_EVERY 4 /* l'animale si muove ogni N passi del serpente */
-#define BONUS_POINTS 50
+#define SPEED_MAX 10
+#define BONUS_MULT 10 /* un bonus vale BONUS_MULT pallini */
 
 #define SAVE_PATH APP_DATA_PATH("snake_3310.save")
 #define SAVE_MAGIC 0x534E4B31u /* "SNK1" */
@@ -125,9 +127,12 @@ typedef struct {
 
     Screen screen;
     Mode mode;
-    uint8_t speed; /* 1..9 */
+    uint8_t speed; /* 1..SPEED_MAX */
     bool sound;
     uint8_t menu_sel;
+    bool has_save; /* c'e' una partita salvata da riprendere */
+    bool menu_new; /* riga 0 del menu: false = "Continua", true = "Nuova partita" */
+    uint32_t save_score; /* punteggio della partita salvata, per il menu */
 
     /* serpente: buffer circolare, body[head] e' la testa */
     Pt body[MAX_LEN];
@@ -149,7 +154,7 @@ typedef struct {
     bool animal_face_right;
     uint8_t animal_frame;
     uint8_t animal_life;
-    uint8_t animal_sub;
+    uint16_t animal_ms; /* ms di gioco accumulati verso il prossimo secondo */
     uint8_t animal_move_cnt;
     uint8_t food_since_bonus;
     uint8_t food_for_next_bonus;
@@ -234,8 +239,8 @@ static bool dir_opposite(Dir a, Dir b) {
 }
 
 static uint32_t step_interval_ms(uint8_t speed) {
-    /* velocita' 1 = 300 ms, velocita' 9 = 60 ms */
-    return 300 - (uint32_t)(speed - 1) * 30;
+    /* velocita' 1 = 300 ms, velocita' 10 = 48 ms */
+    return 300 - (uint32_t)(speed - 1) * 28;
 }
 
 static Pt seg(const Game* g, uint16_t i) {
@@ -273,7 +278,7 @@ static void save_load(Game* g) {
         size_t n = storage_file_read(file, &sd, sizeof(sd));
         if(n >= offsetof(SaveData, best) + 3 * sizeof(uint32_t) && sd.magic == SAVE_MAGIC) {
             if(sd.mode < ModeCount) g->mode = sd.mode;
-            if(sd.speed >= 1 && sd.speed <= 9) g->speed = sd.speed;
+            if(sd.speed >= 1 && sd.speed <= SPEED_MAX) g->speed = sd.speed;
             memcpy(g->best, sd.best, sizeof(g->best));
             g->sound = sd.sound != 2;
         }
@@ -302,12 +307,176 @@ static void save_store(const Game* g) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Partita in corso: salvata quando si mette in pausa                  */
+/* ------------------------------------------------------------------ */
+
+#define GAME_PATH APP_DATA_PATH("snake_3310.game")
+#define GAME_MAGIC 0x474B4E53u /* "SNKG" */
+#define GAME_VERSION 1
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t mode;
+    uint8_t speed;
+    uint8_t dir;
+    uint8_t has_food;
+    uint8_t animal;
+    uint8_t animal_face_right;
+    uint8_t animal_frame;
+    uint8_t animal_life;
+    uint8_t animal_sub; /* animal_ms / 10 */
+    uint8_t animal_move_cnt;
+    uint8_t food_since_bonus;
+    uint8_t food_for_next_bonus;
+    uint16_t head;
+    uint16_t len;
+    uint16_t grow;
+    Pt food;
+    Pt animal_pos;
+    uint32_t score;
+} GameSaveHeader;
+
+static void game_save_write(Game* g) {
+    GameSaveHeader h;
+    memset(&h, 0, sizeof(h));
+    h.magic = GAME_MAGIC;
+    h.version = GAME_VERSION;
+    h.mode = g->mode;
+    h.speed = g->speed;
+    h.dir = g->dir;
+    h.has_food = g->has_food;
+    h.animal = g->animal;
+    h.animal_face_right = g->animal_face_right;
+    h.animal_frame = g->animal_frame;
+    h.animal_life = g->animal_life;
+    h.animal_sub = (uint8_t)(g->animal_ms / 10);
+    h.animal_move_cnt = g->animal_move_cnt;
+    h.food_since_bonus = g->food_since_bonus;
+    h.food_for_next_bonus = g->food_for_next_bonus;
+    h.head = g->head;
+    h.len = g->len;
+    h.grow = g->grow;
+    h.food = g->food;
+    h.animal_pos = g->animal_pos;
+    h.score = g->score;
+
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    bool ok = false;
+    if(storage_file_open(file, GAME_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        ok = storage_file_write(file, &h, sizeof(h)) == sizeof(h) &&
+             storage_file_write(file, g->body, sizeof(g->body)) == sizeof(g->body) &&
+             storage_file_write(file, g->fat, sizeof(g->fat)) == sizeof(g->fat);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    if(!ok) storage_simply_remove(storage, GAME_PATH);
+    furi_record_close(RECORD_STORAGE);
+    g->has_save = ok;
+}
+
+static void game_save_delete(Game* g) {
+    if(!g->has_save) return;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    storage_simply_remove(storage, GAME_PATH);
+    furi_record_close(RECORD_STORAGE);
+    g->has_save = false;
+}
+
+static bool game_save_valid(const GameSaveHeader* h) {
+    if(h->magic != GAME_MAGIC || h->version != GAME_VERSION) return false;
+    if(h->mode >= ModeCount || h->speed < 1 || h->speed > SPEED_MAX || h->dir > DirLeft) return false;
+    if(h->len < 2 || h->len > MAX_LEN || h->head >= MAX_LEN) return false;
+    if(h->animal > AnimalFrog) return false;
+    return true;
+}
+
+/* legge solo l'intestazione: serve a sapere se c'e' una partita da riprendere */
+static bool game_save_probe(uint32_t* score, uint8_t* mode) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    GameSaveHeader h;
+    bool ok = false;
+    if(storage_file_open(file, GAME_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        ok = storage_file_read(file, &h, sizeof(h)) == sizeof(h) && game_save_valid(&h);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    if(ok) {
+        *score = h.score;
+        *mode = h.mode;
+    }
+    return ok;
+}
+
+static void build_walls(Game* g);
+
+/* carica la partita salvata; in caso di file rovinato ritorna false */
+static bool game_save_load(Game* g) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    File* file = storage_file_alloc(storage);
+    GameSaveHeader h;
+    bool ok = false;
+    if(storage_file_open(file, GAME_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        ok = storage_file_read(file, &h, sizeof(h)) == sizeof(h) && game_save_valid(&h) &&
+             storage_file_read(file, g->body, sizeof(g->body)) == sizeof(g->body) &&
+             storage_file_read(file, g->fat, sizeof(g->fat)) == sizeof(g->fat);
+    }
+    storage_file_close(file);
+    storage_file_free(file);
+    furi_record_close(RECORD_STORAGE);
+    if(!ok) return false;
+
+    g->mode = h.mode;
+    g->speed = h.speed;
+    g->dir = h.dir;
+    g->dir_queue_n = 0;
+    g->has_food = h.has_food;
+    g->animal = h.animal;
+    g->animal_face_right = h.animal_face_right;
+    g->animal_frame = h.animal_frame;
+    g->animal_life = h.animal_life;
+    g->animal_ms = (h.animal_sub < BONUS_MS_PER_UNIT / 10) ? h.animal_sub * 10 : 0;
+    g->animal_move_cnt = h.animal_move_cnt;
+    g->food_since_bonus = h.food_since_bonus;
+    g->food_for_next_bonus = h.food_for_next_bonus;
+    g->head = h.head;
+    g->len = h.len;
+    g->grow = h.grow;
+    g->food = h.food;
+    g->animal_pos = h.animal_pos;
+    g->score = h.score;
+
+    /* ricostruisce muri e occupazione del serpente */
+    build_walls(g);
+    for(uint16_t i = 0; i < g->len; i++) {
+        Pt p = g->body[(g->head + MAX_LEN - i) % MAX_LEN];
+        if(p.x < 0 || p.x >= COLS || p.y < 0 || p.y >= ROWS) return false;
+        g->occ[p.y][p.x] |= OCC_SNAKE;
+    }
+    if(g->has_food && (g->food.x < 0 || g->food.x >= COLS || g->food.y < 0 || g->food.y >= ROWS))
+        g->has_food = false;
+    if(g->animal != AnimalNone &&
+       (g->animal_pos.x < 0 || g->animal_pos.x >= COLS - 1 || g->animal_pos.y < 0 ||
+        g->animal_pos.y >= ROWS))
+        g->animal = AnimalNone;
+
+    g->new_record = false;
+    g->won = false;
+    g->dying_frame = 0;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Logica di gioco                                                     */
 /* ------------------------------------------------------------------ */
 
-/* Suono del bonus animale: arpeggio Do-Mi-Sol-Do con vibrazione */
+/* Suono del bonus animale: arpeggio Do-Mi-Sol-Do con vibrazione e LED viola */
 static const NotificationSequence seq_bonus = {
-    &message_green_255,
+    &message_red_255, /* rosso + blu = viola */
+    &message_blue_255,
     &message_vibro_on,
     &message_note_c5,
     &message_delay_50,
@@ -319,18 +488,21 @@ static const NotificationSequence seq_bonus = {
     &message_note_c6,
     &message_delay_50,
     &message_sound_off,
-    &message_green_0,
+    &message_red_0,
+    &message_blue_0,
     NULL,
 };
 
-/* Bonus senza suoni: solo vibrazione e led */
+/* Bonus senza suoni: solo vibrazione e LED viola */
 static const NotificationSequence seq_bonus_mute = {
-    &message_green_255,
+    &message_red_255, /* rosso + blu = viola */
+    &message_blue_255,
     &message_vibro_on,
     &message_delay_50,
     &message_vibro_off,
     &message_delay_100,
-    &message_green_0,
+    &message_red_0,
+    &message_blue_0,
     NULL,
 };
 
@@ -393,7 +565,7 @@ static void spawn_animal(Game* g) {
                     g->animal_face_right = rnd(2);
                     g->animal_frame = 0;
                     g->animal_life = BONUS_LIFE;
-                    g->animal_sub = 0;
+                    g->animal_ms = 0;
                     g->animal_move_cnt = 0;
                     return;
                 }
@@ -481,6 +653,7 @@ static void draw_maze_walls(Canvas* c, const Game* g) {
 }
 
 static void game_reset(Game* g) {
+    game_save_delete(g);
     build_walls(g);
 
     int sx, sy;
@@ -521,6 +694,8 @@ static void game_reset(Game* g) {
 }
 
 static void game_end(Game* g) {
+    /* partita finita: non c'e' piu' niente da riprendere */
+    if(g->screen == ScreenDying || g->won) game_save_delete(g);
     if(g->score > g->best[g->mode]) {
         g->best[g->mode] = g->score;
         g->new_record = true;
@@ -615,7 +790,7 @@ static void game_step(Game* g) {
     /* bonus animale */
     if(g->animal != AnimalNone) {
         if(on_animal(g, nx, ny)) {
-            g->score += BONUS_POINTS;
+            g->score += (uint32_t)g->speed * BONUS_MULT;
             g->fat[g->head] = FAT_BONUS;
             g->animal = AnimalNone;
             if(g->sound)
@@ -627,8 +802,12 @@ static void game_step(Game* g) {
                 g->animal_move_cnt = 0;
                 move_animal(g);
             }
-            if(++g->animal_sub >= BONUS_STEPS_PER_UNIT) {
-                g->animal_sub = 0;
+            /* il countdown segue il tempo reale di gioco, non i passi:
+             * ogni passo dura step_interval_ms, indipendentemente dalla velocita'
+             * un'unita' corrisponde sempre a un secondo (in pausa si ferma) */
+            g->animal_ms += step_interval_ms(g->speed);
+            while(g->animal_ms >= BONUS_MS_PER_UNIT && g->animal != AnimalNone) {
+                g->animal_ms -= BONUS_MS_PER_UNIT;
                 if(g->animal_life > 0) g->animal_life--;
                 if(g->animal_life == 0) g->animal = AnimalNone;
             }
@@ -874,7 +1053,12 @@ static void draw_menu(Canvas* c, const Game* g) {
     const int y0 = 27;
     const int dy = 9;
 
-    canvas_draw_str(c, 8, y0, "Gioca");
+    if(g->has_save && !g->menu_new) {
+        snprintf(buf, sizeof(buf), "Continua: %04lu", (unsigned long)g->save_score);
+        canvas_draw_str(c, 8, y0, buf);
+    } else {
+        canvas_draw_str(c, 8, y0, g->has_save ? "Nuova partita" : "Gioca");
+    }
     snprintf(buf, sizeof(buf), "Campo: %s", mode_names[g->mode]);
     canvas_draw_str(c, 8, y0 + dy, buf);
     snprintf(buf, sizeof(buf), "Velocita': %u", g->speed);
@@ -886,7 +1070,7 @@ static void draw_menu(Canvas* c, const Game* g) {
     int cy = y0 + dy * g->menu_sel - 6;
     canvas_draw_box(c, 2, cy + 1, 3, 3);
 
-    if(g->menu_sel > 0) {
+    if(g->menu_sel > 0 || g->has_save) {
         canvas_draw_str(c, 116, y0 + dy * g->menu_sel, "<>");
     }
 
@@ -922,11 +1106,13 @@ static void draw_callback(Canvas* c, void* ctx) {
         break;
     case ScreenPause:
         draw_field(c, g);
-        draw_box_msg(c, 18, 30);
+        draw_box_msg(c, 14, 38);
         canvas_set_font(c, FontPrimary);
-        canvas_draw_str_aligned(c, 64, 22, AlignCenter, AlignTop, "PAUSA");
+        canvas_draw_str_aligned(c, 64, 18, AlignCenter, AlignTop, "PAUSA");
         canvas_set_font(c, FontSecondary);
-        canvas_draw_str_aligned(c, 64, 35, AlignCenter, AlignTop, "OK:gioca  Back:menu");
+        canvas_draw_str_aligned(
+            c, 64, 30, AlignCenter, AlignTop, g->has_save ? "Partita salvata" : "Salvataggio fallito");
+        canvas_draw_str_aligned(c, 64, 40, AlignCenter, AlignTop, "OK:gioca  Back:menu");
         break;
     case ScreenOver:
         draw_field(c, g);
@@ -980,12 +1166,14 @@ static bool handle_input(Game* g, const InputEvent* ev) {
             g->menu_sel = (g->menu_sel + 1) % 4;
         } else if(press_or_repeat && (ev->key == InputKeyLeft || ev->key == InputKeyRight)) {
             int delta = ev->key == InputKeyRight ? 1 : -1;
-            if(g->menu_sel == 1) {
+            if(g->menu_sel == 0) {
+                if(g->has_save) g->menu_new = !g->menu_new;
+            } else if(g->menu_sel == 1) {
                 g->mode = (Mode)((g->mode + ModeCount + delta) % ModeCount);
             } else if(g->menu_sel == 2) {
                 int s = g->speed + delta;
-                if(s < 1) s = 9;
-                if(s > 9) s = 1;
+                if(s < 1) s = SPEED_MAX;
+                if(s > SPEED_MAX) s = 1;
                 g->speed = s;
             } else if(g->menu_sel == 3) {
                 g->sound = !g->sound;
@@ -995,6 +1183,13 @@ static bool handle_input(Game* g, const InputEvent* ev) {
             if(g->menu_sel == 3) {
                 g->sound = !g->sound;
                 if(g->sound) notification_message(g->notif, &seq_eat);
+            } else if(g->has_save && !g->menu_new) {
+                /* riprende la partita salvata, in pausa: OK per ripartire */
+                if(game_save_load(g)) {
+                    g->screen = ScreenPause;
+                } else {
+                    game_reset(g);
+                }
             } else {
                 game_reset(g);
             }
@@ -1025,6 +1220,8 @@ static bool handle_input(Game* g, const InputEvent* ev) {
         }
         if(short_press && (ev->key == InputKeyOk || ev->key == InputKeyBack)) {
             g->screen = ScreenPause;
+            game_save_write(g);
+            g->save_score = g->score;
         }
         break;
 
@@ -1033,8 +1230,11 @@ static bool handle_input(Game* g, const InputEvent* ev) {
             g->screen = ScreenPlay;
             g->last_step = furi_get_tick();
         } else if(short_press && ev->key == InputKeyBack) {
+            /* la partita resta salvata: dal menu si puo' riprendere con "Continua" */
             game_end(g);
             g->screen = ScreenMenu;
+            g->menu_sel = 0;
+            g->menu_new = false;
         }
         break;
 
@@ -1069,6 +1269,11 @@ int32_t snake_3310_app(void* p) {
     g->speed = 5;
     g->sound = true;
     save_load(g);
+    {
+        uint8_t saved_mode;
+        g->has_save = game_save_probe(&g->save_score, &saved_mode);
+        UNUSED(saved_mode);
+    }
 
     FuriMessageQueue* queue = furi_message_queue_alloc(16, sizeof(InputEvent));
 

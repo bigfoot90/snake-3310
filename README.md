@@ -1,4 +1,4 @@
-# 🐍 Snake 3310 per Flipper Zero
+# 🐍 Remake Snake 3310 per Flipper Zero
 
 > *Ricordi quel serpentello che si allungava pixel dopo pixel sullo schermino verde del cellulare?*
 
@@ -37,12 +37,12 @@ Guidi il serpente con le frecce, mangi i pallini e cresci. Più cresci, più è 
 
 Rispetto al ricordo originale ci sono alcuni tocchi in più:
 
-- **Prede bonus che si muovono**: ogni tanto compaiono un ragno, un topo o una ranocchia. Valgono **+50 punti** e non allungano il serpente. Però non stanno ferme: zampettano una casella alla volta e in alto un conto alla rovescia ti ricorda che stanno per scappare.
+- **Prede bonus che si muovono**: ogni tanto compaiono un ragno, un topo o una ranocchia. Valgono **10 volte un pallino** e non allungano il serpente. Però non stanno ferme: zampettano una casella alla volta e in alto un conto alla rovescia ti ricorda che stanno per scappare.
 - **Il serpente "vero"**: corpo a righe diagonali che seguono il verso di marcia, la bocca che si apre davanti al cibo e la pancia che si gonfia dopo ogni boccone e scorre fino alla coda.
-- **Velocità da 1 a 9**: dalla passeggiata rilassata alla corsa all'ultimo riflesso. Più vai veloce, più punti fai.
+- **Velocità da 1 a 10**: dalla passeggiata rilassata alla corsa all'ultimo riflesso. Più vai veloce, più punti fai: ogni pallino vale quanto la velocità (a velocità 5 vale 5 punti, a 10 ne vale 10) e una preda bonus vale dieci volte tanto (50 punti a velocità 5, 100 a velocità 10).
 - **Un record per ogni modalità**, salvato sulla scheda SD. Così la sfida continua anche il giorno dopo.
 - **Suoni e vibrazione**: un trillo quando mangi, una fanfara quando catturi una preda. Se sei in riunione, dal menu si spengono.
-- Il campo di gioco sfrutta tutto lo schermo del Flipper, fino all'ultimo pixel utile.
+- **Pausa = partita salvata**: ogni volta che metti in pausa la partita viene salvata. Puoi chiudere il gioco o spegnere il Flipper e riprenderla più tardi dal menu con **Continua**.
 
 ## 📲 Installazione
 
